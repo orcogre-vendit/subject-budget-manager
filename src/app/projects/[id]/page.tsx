@@ -10,6 +10,7 @@ import {
   createProjectYear,
   deleteProject,
   deleteProjectYear,
+  setProjectHidden,
 } from "../actions";
 
 export const dynamic = "force-dynamic";
@@ -69,12 +70,26 @@ export default async function ProjectDetailPage({
                 미사용
               </span>
             )}
+            {project.hiddenAt && (
+              <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-semibold text-amber-800">🙈 숨김</span>
+            )}
           </div>
           <p className="mt-1 font-mono text-sm text-slate-500">
             {project.code ?? "과제번호 미지정"}
           </p>
         </div>
         <div className="flex shrink-0 items-center gap-2">
+          <form action={setProjectHidden}>
+            <input type="hidden" name="id" value={project.id} />
+            <input type="hidden" name="hide" value={project.hiddenAt ? "0" : "1"} />
+            <button
+              type="submit"
+              title={project.hiddenAt ? "목록·대시보드·예산표 등에 다시 보입니다" : "데이터는 그대로 두고 목록·대시보드·예산표·참여율·RCMS·모바일에서 뺍니다"}
+              className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm font-medium text-slate-700 hover:bg-slate-100"
+            >
+              {project.hiddenAt ? "👁️ 다시 보이기" : "🙈 숨기기"}
+            </button>
+          </form>
           <Link
             href={`/projects/${project.id}/edit`}
             className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm font-medium text-slate-700 hover:bg-slate-100"

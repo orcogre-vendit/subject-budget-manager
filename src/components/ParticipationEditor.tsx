@@ -17,7 +17,11 @@ import {
   type PlanRow,
   type SolveMode,
 } from "@/lib/participation";
+import { applyCandidate, paretoRates, type Candidate, type ParetoResult } from "@/lib/participation-search";
 import type { SaveResult } from "@/app/researchers/participation/actions";
+
+type ParetoOk = Extract<ParetoResult, { ok: true }>;
+const TAG_LABEL: Record<Candidate["tags"][number], string> = { "min-residual": "잔액 최소", "min-spread": "편차 최소", knee: "균형점" };
 
 type Row = PlanRow & { role: string };
 type Researcher = { id: string; name: string; title: string | null };
@@ -74,6 +78,8 @@ export default function ParticipationEditor({
   const [saving, setSaving] = useState(false);
   /** 딱 맞추기로 연봉을 조정한 줄 → 조정 전 연봉 (그 줄을 손으로 고치면 지운다) */
   const [salaryAdj, setSalaryAdj] = useState<Record<string, number>>({});
+  /** 잔액 최소 계산의 후보(파레토 프론트 대표 해) — 그룹별, 고른 번호 */
+  const [pareto, setPareto] = useState<Partial<Record<FundType, { res: ParetoOk; picked: number }>>>({});
 
   const targets: Record<FundType, number> = {
     CASH: cashTarget === "" ? ledgerCash : toInt(cashTarget),
@@ -122,7 +128,29 @@ export default function ParticipationEditor({
     });
   };
   const solve = (fundType: FundType) => {
-    setRows((prev) => solveRates(prev, fundType, targets[fundType], unit, mode) as Row[]);
+    if (mode === "fill") {
+      const res = paretoRates(rows, fundType, targets[fundType], unit, rowAmount);
+      if (!res.ok) {
+        setStatus({ ok: false, text: `${FUND_LABEL[fundType]}: ${res.reason}` });
+        setPareto((p) => ({ ...p, [fundType]: undefined }));
+        return;
+      }
+      // 기본은 잔액 최소 해를 바로 적용하고, 다른 후보를 고를 수 있게 목록을 띄운다
+      setRows((prev) => applyCandidate(prev, res.picks[0]));
+      setPareto((p) => ({ ...p, [fundType]: { res, picked: 0 } }));
+      setStatus(null);
+    } else {
+      setRows((prev) => solveRates(prev, fundType, targets[fundType], unit, mode) as Row[]);
+      setPareto((p) => ({ ...p, [fundType]: undefined }));
+    }
+    setRateText({});
+    setDirty(true);
+  };
+  const pick = (fundType: FundType, i: number) => {
+    const cur = pareto[fundType];
+    if (!cur) return;
+    setRows((prev) => applyCandidate(prev, cur.res.picks[i]));
+    setPareto((p) => ({ ...p, [fundType]: { ...cur, picked: i } }));
     setRateText({});
     setDirty(true);
   };
@@ -249,6 +277,50 @@ export default function ParticipationEditor({
                 </button>
               </div>
             </div>
+            {pareto[g] && (() => {
+              const { res, picked } = pareto[g]!;
+              return (
+                <div className="border-b border-slate-200 bg-indigo-50/50 px-4 py-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-sm font-semibold text-indigo-900">
+                      잔액 최소 후보 {res.picks.length}개 <span className="font-normal text-indigo-700">— 잔액과 참여율 편차는 서로 맞바꿔집니다. 하나를 고르면 바로 적용됩니다.</span>
+                    </p>
+                    <button type="button" onClick={() => setPareto((p) => ({ ...p, [g]: undefined }))} className="text-xs text-slate-500 hover:underline">닫기</button>
+                  </div>
+                  <ul className="mt-2 space-y-1.5">
+                    {res.picks.map((c, i) => (
+                      <li key={i}>
+                        <label className={`flex cursor-pointer flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border px-3 py-2 text-sm ${i === picked ? "border-indigo-400 bg-white ring-1 ring-indigo-300" : "border-slate-200 bg-white/70 hover:bg-white"}`}>
+                          <input type="radio" name={`pareto-${g}`} checked={i === picked} onChange={() => pick(g, i)} />
+                          <span className="w-28 font-semibold tabular-nums text-slate-900">잔액 {won(c.residual)}</span>
+                          <span className="w-28 tabular-nums text-slate-600">편차 {fmtRate(c.spread)}%p</span>
+                          {c.tags.map((t) => (
+                            <span key={t} className="rounded bg-indigo-100 px-1.5 py-0.5 text-[11px] font-semibold text-indigo-700">{TAG_LABEL[t]}</span>
+                          ))}
+                          <span className="basis-full text-xs text-slate-600 md:basis-auto">
+                            {rows
+                              .filter((r) => r.key in c.rates)
+                              .map((r) => `${nameOf.get(r.researcherId) ?? "?"} ${fmtRate(c.rates[r.key])}%`)
+                              .join(" · ")}
+                          </span>
+                        </label>
+                      </li>
+                    ))}
+                  </ul>
+                  {res.minResidual > 0 && (
+                    <p className="mt-2 text-xs text-amber-800">
+                      이 조건에서 가능한 최소 잔액입니다 ({won(res.minResidual)}). 🔒 고정한 줄의 계상액이나 연봉·개월 조합 때문에 원 단위까지 딱 떨어지는 참여율이 없습니다. 0원이 꼭 필요하면 &ldquo;🎯 마지막 사람으로 딱 맞추기&rdquo;(기준연봉 조정)를 쓰세요.
+                    </p>
+                  )}
+                  {(res.timedOut || res.pinned > 0) && (
+                    <p className="mt-1 text-[11px] text-slate-500">
+                      {res.pinned > 0 ? `사람이 많아 ${res.pinned}명은 균등 참여율에 두고 나머지만 탐색했습니다. ` : ""}
+                      {res.timedOut ? "계산 시간 상한에 걸려 찾은 범위 안의 최선입니다." : ""}
+                    </p>
+                  )}
+                </div>
+              );
+            })()}
             <div className="overflow-x-auto">
               <table className="w-full min-w-[1100px] text-sm [&_th]:whitespace-nowrap">
                 <thead>

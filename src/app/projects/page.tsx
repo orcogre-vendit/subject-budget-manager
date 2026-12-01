@@ -1,23 +1,27 @@
 import Link from "next/link";
 import { prisma } from "@/lib/prisma";
 import { won, ymd } from "@/lib/format";
+import { setProjectHidden } from "./actions";
 
 export const dynamic = "force-dynamic";
 
 export default async function ProjectsPage() {
-  const projects = await prisma.project.findMany({
+  const all = await prisma.project.findMany({
     orderBy: [{ active: "desc" }, { code: "desc" }, { createdAt: "desc" }],
     include: {
       years: { select: { id: true, budgetCash: true }, orderBy: { yearNo: "asc" } },
     },
   });
 
+  const projects = all.filter((p) => !p.hiddenAt);
+  const hidden = all.filter((p) => p.hiddenAt);
+
   return (
     <div className="mx-auto min-w-0 w-full max-w-6xl">
       <div className="flex items-center justify-between">
         <div>
           <h1 className="text-2xl font-bold text-slate-900">과제 관리</h1>
-          <p className="mt-1 text-sm text-slate-500">총 {projects.length}건</p>
+          <p className="mt-1 text-sm text-slate-500">총 {projects.length}건{hidden.length ? ` · 숨긴 과제 ${hidden.length}건` : ""}</p>
         </div>
         <Link
           href="/projects/new"
@@ -157,6 +161,28 @@ export default async function ProjectsPage() {
           })}
         </div>
         </>
+      )}
+
+      {hidden.length > 0 && (
+        <details className="mt-8 rounded-xl border border-slate-200 bg-white">
+          <summary className="cursor-pointer select-none px-4 py-3 text-sm font-semibold text-slate-600">🙈 숨긴 과제 {hidden.length}건</summary>
+          <ul className="divide-y divide-slate-100 border-t border-slate-200">
+            {hidden.map((p) => (
+              <li key={p.id} className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 text-sm">
+                <div className="min-w-0">
+                  <span className="mr-2 font-mono text-xs text-slate-400">{p.code ?? "-"}</span>
+                  <Link href={`/projects/${p.id}`} className="break-keep text-slate-700 hover:underline">{p.name}</Link>
+                  <span className="ml-2 text-xs text-slate-400">숨김 {ymd(p.hiddenAt)}</span>
+                </div>
+                <form action={setProjectHidden}>
+                  <input type="hidden" name="id" value={p.id} />
+                  <input type="hidden" name="hide" value="0" />
+                  <button type="submit" className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100">다시 보이기</button>
+                </form>
+              </li>
+            ))}
+          </ul>
+        </details>
       )}
     </div>
   );

@@ -44,11 +44,25 @@ export function monthlyPay(baseSalary: number, rateBp: number): number {
   return Number((BigInt(Math.trunc(baseSalary)) * BigInt(Math.trunc(rateBp))) / BigInt(12 * FULL_BP));
 }
 
+const DENOM = 12 * FULL_BP; // 120000
+
+/**
+ * 계상액 핵심식 — floor(c × bp ÷ 120000), c = 기준연봉 × 참여 개월수.
+ * 화면 표시(baseAmount)와 자동 계산(participation-search)이 모두 이 함수를 쓴다.
+ * 곱이 2^53 안이면 정수 나머지 연산으로(부동소수점 나눗셈 없이), 넘으면 BigInt 로 계산한다.
+ */
+export function amountOf(c: number, bp: number): number {
+  if (c <= 0 || bp <= 0) return 0;
+  const p = c * bp;
+  if (Number.isSafeInteger(p)) return (p - (p % DENOM)) / DENOM;
+  return Number((BigInt(Math.trunc(c)) * BigInt(Math.trunc(bp))) / BigInt(DENOM));
+}
+
 /** 참여율로 계산한 계상액 (끝전 지정 무시) */
 export function baseAmount(r: Pick<PlanRow, "baseSalary" | "rateBp" | "startMonth" | "endMonth">): number {
   const m = monthsBetween(r.startMonth, r.endMonth);
   if (r.baseSalary <= 0 || r.rateBp <= 0 || m <= 0) return 0;
-  return Number((BigInt(Math.trunc(r.baseSalary)) * BigInt(Math.trunc(r.rateBp)) * BigInt(m)) / BigInt(12 * FULL_BP));
+  return amountOf(Math.trunc(r.baseSalary) * m, Math.trunc(r.rateBp));
 }
 
 /** 이 줄의 계상액. 1.6.0 의 끝전 지정(amountOverride)은 1.7.0 에서 계산식이 바뀌어 맞지 않으므로 무시한다 */

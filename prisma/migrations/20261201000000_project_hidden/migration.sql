@@ -1,0 +1,5 @@
+BEGIN;
+
+ALTER TABLE "Project" ADD COLUMN "hiddenAt" TIMESTAMP(3);
+
+COMMIT;
