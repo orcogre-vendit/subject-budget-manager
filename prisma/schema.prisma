@@ -81,6 +81,7 @@ model Project {
   managerName     String? // 과제담당
   hostOrg         String? // 주관연구기관
   fundingAgency   String? // 지원기관
+  hiddenAt        DateTime? // 숨김(실제로 쓰지 않을 과제) — 값이 있으면 목록·대시보드·예산표·참여율·RCMS·모바일에서 빠진다. 과제 관리의 "숨긴 과제"에서 되돌릴 수 있음
   fundBank        String? // 연구비 전용계좌 은행 — 부가세(회사 부담분) 지출결의의 입금처
   fundAccount     String? // 연구비 전용계좌 번호
   fundHolder      String? // 연구비 전용계좌 예금주
@@ -317,6 +318,8 @@ model BudgetAmendment {
   reason        String? // 변경 사유
   status        String                @default("DRAFT") // DRAFT | APPLIED
   appliedAt     DateTime?
+  submitStatus  String? // 기관 신청 상태: null(작성 중) | SUBMITTED(신청) | REJECTED(반려) | APPROVED(승인). 승인 전에는 새 협약변경을 만들지 않고 이 건을 수정한다
+  submitAt      DateTime? // 신청 상태를 마지막으로 바꾼 때
   lines         BudgetAmendmentLine[]
   transactions  Transaction[]
   createdAt     DateTime              @default(now())

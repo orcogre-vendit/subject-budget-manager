@@ -11,16 +11,26 @@ export default function AmendmentAppliedActions({
   amendmentId,
   lines,
   unapply,
+  editHref,
+  lockReason,
 }: {
   amendmentId: string;
   lines: AmendLine[];
   unapply: (id: string) => Promise<ActResult>;
+  /** 수정 화면 링크 — 뒤에 반영된 협약변경이 있으면 null (가장 나중 것만 수정 가능) */
+  editHref: string | null;
+  lockReason?: string;
 }) {
   const router = useRouter();
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
   return (
     <div className="flex flex-wrap items-center gap-3 print:hidden">
+      {editHref ? (
+        <a href={editHref} className="rounded-lg bg-violet-600 px-4 py-2 text-sm font-semibold text-white hover:bg-violet-500">✏️ 수정 (반려·보완)</a>
+      ) : (
+        <span className="text-xs text-slate-400">{lockReason ?? "수정 불가"}</span>
+      )}
       <button type="button" onClick={() => window.print()} className="rounded-lg bg-slate-900 px-4 py-2 text-sm font-semibold text-white hover:bg-slate-700">🖨️ 대비표 인쇄</button>
       <button
         type="button"

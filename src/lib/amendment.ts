@@ -131,3 +131,14 @@ export function fmtThousand(v: number): string {
   if (v % 1000 === 0) return (v / 1000).toLocaleString("ko-KR");
   return (v / 1000).toLocaleString("ko-KR", { maximumFractionDigits: 3 });
 }
+
+/** 기관 신청 상태 — null 은 작성 중. 승인 전 건이 있으면 새 협약변경 대신 그 건을 수정한다 */
+export type SubmitStatus = "SUBMITTED" | "REJECTED" | "APPROVED";
+export const SUBMIT_STATUSES: { value: SubmitStatus | ""; label: string; cls: string }[] = [
+  { value: "", label: "작성 중", cls: "bg-slate-100 text-slate-700" },
+  { value: "SUBMITTED", label: "신청함", cls: "bg-blue-100 text-blue-700" },
+  { value: "REJECTED", label: "반려", cls: "bg-red-100 text-red-700" },
+  { value: "APPROVED", label: "승인", cls: "bg-green-100 text-green-700" },
+];
+export const submitInfo = (s: string | null | undefined) => SUBMIT_STATUSES.find((x) => x.value === (s ?? "")) ?? SUBMIT_STATUSES[0];
+export const isSubmitStatus = (s: unknown): s is SubmitStatus | "" => SUBMIT_STATUSES.some((x) => x.value === s);

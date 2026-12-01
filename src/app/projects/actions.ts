@@ -230,3 +230,12 @@ export async function deleteProjectYear(formData: FormData): Promise<void> {
   await Promise.all(files.map(deleteUpload));
   if (projectId) revalidatePath(`/projects/${projectId}`);
 }
+
+/** 과제 숨김/숨김 해제 — 데이터는 그대로 두고 목록·대시보드·예산표 등에서만 뺀다 */
+export async function setProjectHidden(formData: FormData): Promise<void> {
+  const id = idOf(formData.get("id"));
+  if (!id) return;
+  const hide = formData.get("hide") === "1";
+  await prisma.project.update({ where: { id }, data: { hiddenAt: hide ? new Date() : null } });
+  for (const p of ["/", "/projects", `/projects/${id}`, "/budgets", "/researchers/participation", "/rcms", "/m"]) revalidatePath(p);
+}

@@ -14,6 +14,7 @@ export const dynamic = "force-dynamic";
 export default async function ParticipationPage({ searchParams }: { searchParams: Promise<{ year?: string }> }) {
   const { year: yearParam } = await searchParams;
   const years = await prisma.projectYear.findMany({
+    where: { project: { hiddenAt: null } },
     orderBy: [{ project: { active: "desc" } }, { project: { code: "desc" } }, { yearNo: "asc" }],
     include: { project: { select: { name: true, code: true } } },
   });

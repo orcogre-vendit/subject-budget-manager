@@ -9,6 +9,7 @@ export const dynamic = "force-dynamic";
 export default async function BudgetsPage() {
   const [years, sums] = await Promise.all([
     prisma.projectYear.findMany({
+      where: { project: { hiddenAt: null } },
       orderBy: [{ project: { active: "desc" } }, { project: { code: "desc" } }, { yearNo: "asc" }],
       include: { project: { select: { id: true, name: true, code: true, active: true } } },
     }),

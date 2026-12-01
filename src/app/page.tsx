@@ -35,17 +35,17 @@ export default async function DashboardPage() {
     items,
     recent,
   ] = await Promise.all([
-    prisma.project.count({ where: { active: true } }),
+    prisma.project.count({ where: { active: true, hiddenAt: null } }),
     prisma.researcher.count(),
-    prisma.transaction.count(),
-    prisma.projectYear.aggregate({ _sum: { budgetCash: true } }),
+    prisma.transaction.count({ where: { projectYear: { project: { hiddenAt: null } } } }),
+    prisma.projectYear.aggregate({ where: { project: { hiddenAt: null } }, _sum: { budgetCash: true } }),
     prisma.transaction.groupBy({
       by: ["direction", "budgetAdjust"],
-      where: { status: { not: "취소" } },
+      where: { status: { not: "취소" }, projectYear: { project: { hiddenAt: null } } },
       _sum: { amount: true },
     }),
     prisma.project.findMany({
-      where: { active: true },
+      where: { active: true, hiddenAt: null },
       orderBy: [{ code: "desc" }, { createdAt: "desc" }],
       include: { years: { select: { id: true, budgetCash: true } } },
     }),
@@ -56,11 +56,12 @@ export default async function DashboardPage() {
     }),
     prisma.transaction.groupBy({
       by: ["budgetItemId", "direction", "budgetAdjust"],
-      where: { status: { not: "취소" } },
+      where: { status: { not: "취소" }, projectYear: { project: { hiddenAt: null } } },
       _sum: { amount: true },
     }),
     prisma.budgetItem.findMany({ orderBy: { sortOrder: "asc" } }),
     prisma.transaction.findMany({
+      where: { projectYear: { project: { hiddenAt: null } } },
       orderBy: [{ date: "desc" }, { createdAt: "desc" }],
       take: 6,
       include: {

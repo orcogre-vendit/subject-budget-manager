@@ -55,17 +55,27 @@ export default function AmendmentEditor({
   apply,
   reload,
   remove,
+  mode = "draft",
+  revise,
+  cancelHref,
 }: {
   amendmentId: string;
   initial: { title: string; effectiveDate: string; reason: string; lines: AmendLine[] };
   spentBySub: [string, number][];
   spentByItem: [string, number][];
   subjectLabel: string;
-  save: (input: { amendmentId: string; title: string; effectiveDate: string; reason: string; lines: Omit<AmendLine, "key">[] }) => Promise<ActResult>;
-  apply: (id: string) => Promise<ActResult>;
-  reload: (id: string) => Promise<ActResult>;
-  remove: (id: string) => Promise<ActResult>;
+  save?: (input: { amendmentId: string; title: string; effectiveDate: string; reason: string; lines: Omit<AmendLine, "key">[] }) => Promise<ActResult>;
+  apply?: (id: string) => Promise<ActResult>;
+  reload?: (id: string) => Promise<ActResult>;
+  remove?: (id: string) => Promise<ActResult>;
+  /** draft: 초안 편집. revise: 반영된 협약변경 수정 — 기존 줄은 변경 후만 고치고, 차액만큼 정정 레코드가 추가된다 */
+  mode?: "draft" | "revise";
+  revise?: (input: { amendmentId: string; title: string; effectiveDate: string; reason: string; lines: (Omit<AmendLine, "key"> & { id: string | null })[] }) => Promise<ActResult>;
+  cancelHref?: string;
 }) {
+  const isRevise = mode === "revise";
+  const appliedAfter = useMemo(() => new Map(initial.lines.map((l) => [l.key, l.afterAmt])), [initial.lines]);
+  const locked = (l: AmendLine) => isRevise && !l.key.startsWith("new-");
   const router = useRouter();
   const seq = useRef(0);
   const [title, setTitle] = useState(initial.title);
@@ -111,7 +121,7 @@ export default function AmendmentEditor({
   };
   const doSave = async () => {
     const r = await run("save", () =>
-      save({ amendmentId, title, effectiveDate: date, reason, lines: lines.map(({ key: _k, ...l }) => { void _k; return l; }) }),
+      save!({ amendmentId, title, effectiveDate: date, reason, lines: lines.map(({ key: _k, ...l }) => { void _k; return l; }) }),
     );
     if (r.ok) setDirty(false);
   };
@@ -119,7 +129,25 @@ export default function AmendmentEditor({
     if (dirty) return setMsg({ ok: false, text: "먼저 저장하세요." });
     const n = lines.filter((l) => l.inLedger && l.afterAmt !== l.beforeAmt).length;
     if (!window.confirm(`장부에 조정 레코드 ${n}건을 추가합니다. 원 편성은 그대로 두고, 반영 취소하면 이 레코드만 지워집니다. 반영할까요?`)) return;
-    await run("apply", () => apply(amendmentId));
+    await run("apply", () => apply!(amendmentId));
+  };
+  const doRevise = async () => {
+    const fixes = lines.filter((l) => l.inLedger && l.afterAmt !== (appliedAfter.get(l.key) ?? l.beforeAmt));
+    const list = fixes.map((l) => {
+      const cur = appliedAfter.get(l.key) ?? l.beforeAmt;
+      const d = l.afterAmt - cur;
+      return `· ${[l.itemName, l.subName, l.detailName].filter(Boolean).join(" > ")} ${d > 0 ? "+" : "−"}${Math.abs(d).toLocaleString("ko-KR")}원`;
+    });
+    const head = fixes.length ? `장부에 정정 조정 레코드 ${fixes.length}건을 추가합니다. 기존 조정 레코드는 그대로 둡니다.\n\n${list.join("\n")}` : "장부 금액 변동 없이 제목·사유·장부 밖 줄만 고칩니다.";
+    if (!window.confirm(`${head}\n\n수정할까요?`)) return;
+    const r = await run("revise", () =>
+      revise!({ amendmentId, title, effectiveDate: date, reason, lines: lines.map(({ key, ...l }) => ({ ...l, id: key.startsWith("new-") ? null : key })) }),
+      false,
+    );
+    if (r.ok && cancelHref) {
+      router.push(cancelHref);
+      router.refresh();
+    }
   };
   const copy = async () => {
     try {
@@ -162,9 +190,9 @@ export default function AmendmentEditor({
           <h2 className="text-base font-bold text-slate-900">비목·세목별 변경</h2>
           <div className="flex flex-wrap gap-2">
             <button type="button" onClick={add} className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm font-medium text-slate-700 hover:bg-slate-100">+ 줄 추가</button>
-            <button type="button" disabled={!!busy || dirty} title={dirty ? "먼저 저장하세요" : ""} onClick={() => run("reload", () => reload(amendmentId))} className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-40">
+            {!isRevise && <button type="button" disabled={!!busy || dirty} title={dirty ? "먼저 저장하세요" : ""} onClick={() => run("reload", () => reload!(amendmentId))} className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-40">
               ↻ 변경 전 다시 불러오기
-            </button>
+            </button>}
           </div>
         </div>
         <div className="overflow-x-auto">
@@ -207,32 +235,40 @@ export default function AmendmentEditor({
                 return (
                   <tr key={l.key} className={`border-b border-slate-100 last:border-0 ${d ? "bg-blue-50/30" : ""}`}>
                     <td className="px-3 py-2">
-                      <input list="amend-items" value={l.itemName} onChange={(e) => patch(l.key, { itemName: e.target.value })} className={`${cell} w-36 ${l.itemName ? "" : "border-amber-400 bg-amber-50"}`} placeholder="비목" />
+                      <input list="amend-items" readOnly={locked(l)} value={l.itemName} onChange={(e) => patch(l.key, { itemName: e.target.value })} className={`${cell} w-36 ${l.itemName ? "" : "border-amber-400 bg-amber-50"}`} placeholder="비목" />
                     </td>
                     <td className="px-3 py-2">
-                      <input list={`amend-subs-${l.key}`} value={l.subName ?? ""} onChange={(e) => patch(l.key, { subName: e.target.value || null })} className={`${cell} w-48`} placeholder="(비목 공통)" />
+                      <input list={`amend-subs-${l.key}`} readOnly={locked(l)} value={l.subName ?? ""} onChange={(e) => patch(l.key, { subName: e.target.value || null })} className={`${cell} w-48`} placeholder="(비목 공통)" />
                       <datalist id={`amend-subs-${l.key}`}>{subsOf(l.itemName).map((s) => <option key={s} value={s} />)}</datalist>
                     </td>
                     <td className="px-3 py-2">
-                      <input value={l.detailName ?? ""} onChange={(e) => patch(l.key, { detailName: e.target.value || null })} className={`${cell} w-32`} placeholder="-" />
+                      <input readOnly={locked(l)} value={l.detailName ?? ""} onChange={(e) => patch(l.key, { detailName: e.target.value || null })} className={`${cell} w-32`} placeholder="-" />
                     </td>
                     <td className="px-3 py-2">
-                      <select value={l.fundType} onChange={(e) => patch(l.key, { fundType: e.target.value as AmendFund, inLedger: e.target.value === "CASH" ? l.inLedger : false })} className={cell}>
+                      <select disabled={locked(l)} value={l.fundType} onChange={(e) => patch(l.key, { fundType: e.target.value as AmendFund, inLedger: e.target.value === "CASH" ? l.inLedger : false })} className={cell}>
                         <option value="CASH">현금</option>
                         <option value="IN_KIND">현물</option>
                       </select>
                     </td>
                     <td className="px-3 py-2 text-center">
-                      <input type="checkbox" checked={l.inLedger} disabled={l.fundType !== "CASH"} onChange={(e) => patch(l.key, { inLedger: e.target.checked })} />
+                      <input type="checkbox" checked={l.inLedger} disabled={l.fundType !== "CASH" || locked(l)} onChange={(e) => patch(l.key, { inLedger: e.target.checked })} />
                     </td>
-                    <td className="px-3 py-2 text-right">{moneyInput("b", l.beforeAmt, (v) => patch(l.key, { beforeAmt: v }), l.inLedger && !l.key.startsWith("new-"))}</td>
-                    <td className="px-3 py-2 text-right">{moneyInput("a", l.afterAmt, (v) => patch(l.key, { afterAmt: v }))}</td>
+                    <td className="px-3 py-2 text-right">{moneyInput("b", l.beforeAmt, (v) => patch(l.key, { beforeAmt: v }), (l.inLedger && !l.key.startsWith("new-")) || locked(l) || (isRevise && l.inLedger))}</td>
+                    <td className="px-3 py-2 text-right">
+                      {moneyInput("a", l.afterAmt, (v) => patch(l.key, { afterAmt: v }))}
+                      {isRevise && !l.key.startsWith("new-") && l.afterAmt !== appliedAfter.get(l.key) && (
+                        <p className="mt-0.5 whitespace-nowrap text-[11px] text-violet-700">
+                          반영 {show(appliedAfter.get(l.key) ?? 0, unit)} → 정정 {l.afterAmt > (appliedAfter.get(l.key) ?? 0) ? "+" : "−"}
+                          {show(Math.abs(l.afterAmt - (appliedAfter.get(l.key) ?? 0)), unit)}
+                        </p>
+                      )}
+                    </td>
                     <td className={`whitespace-nowrap px-3 py-2 text-right font-semibold ${d > 0 ? "text-blue-700" : d < 0 ? "text-red-600" : "text-slate-300"}`}>
                       {d === 0 ? "-" : `${d > 0 ? "+" : "−"}${show(Math.abs(d), unit)}`}
                     </td>
                     <td className={`whitespace-nowrap px-3 py-2 text-right text-xs ${spent > l.afterAmt ? "font-semibold text-red-600" : "text-slate-500"}`}>{l.inLedger ? show(spent, unit) : "-"}</td>
                     <td className="whitespace-nowrap px-3 py-2 text-right">
-                      <button type="button" onClick={() => del(l.key)} className="text-xs font-medium text-red-600 hover:underline">삭제</button>
+                      {!locked(l) && <button type="button" onClick={() => del(l.key)} className="text-xs font-medium text-red-600 hover:underline">삭제</button>}
                     </td>
                   </tr>
                 );
@@ -262,6 +298,22 @@ export default function AmendmentEditor({
       <AmendmentComparison lines={lines} unit={unit} subtitle={subjectLabel} />
 
       <div className="sticky bottom-0 z-10 -mx-1 flex flex-wrap items-center gap-3 border-t border-slate-200 bg-slate-50/95 px-1 py-3 backdrop-blur">
+        {isRevise ? (
+          <>
+            <button
+              type="button"
+              onClick={doRevise}
+              disabled={!!busy || hasError}
+              title={hasError ? "점검 오류를 먼저 고치세요" : "바뀐 차액만큼 정정 조정 레코드를 추가합니다"}
+              className="rounded-lg bg-violet-600 px-5 py-2 text-sm font-semibold text-white hover:bg-violet-500 disabled:opacity-40"
+            >
+              {busy === "revise" ? "수정 중…" : "✏️ 수정 반영"}
+            </button>
+            <button type="button" onClick={copy} className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-100">📋 대비표 복사</button>
+            {cancelHref && <a href={cancelHref} className="rounded-lg px-3 py-2 text-sm font-medium text-slate-600 hover:underline">취소</a>}
+          </>
+        ) : (
+        <>
         <button type="button" onClick={doSave} disabled={!!busy} className="rounded-lg bg-slate-900 px-5 py-2 text-sm font-semibold text-white hover:bg-slate-700 disabled:opacity-50">
           {busy === "save" ? "저장 중…" : "저장"}
         </button>
@@ -277,13 +329,15 @@ export default function AmendmentEditor({
         <button type="button" onClick={copy} className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-100">📋 대비표 복사</button>
         <button
           type="button"
-          onClick={() => { if (window.confirm("이 초안을 지울까요?")) void run("delete", () => remove(amendmentId), false); }}
+          onClick={() => { if (window.confirm("이 초안을 지울까요?")) void run("delete", () => remove!(amendmentId), false); }}
           disabled={!!busy}
           className="rounded-lg px-3 py-2 text-sm font-medium text-red-600 hover:underline"
         >
           초안 삭제
         </button>
-        {dirty && !busy && <span className="text-xs text-amber-700">저장하지 않은 변경이 있습니다.</span>}
+        </>
+        )}
+        {dirty && !busy && !isRevise && <span className="text-xs text-amber-700">저장하지 않은 변경이 있습니다.</span>}
         {msg && <span className={`text-sm ${msg.ok ? "text-green-700" : "text-red-600"}`}>{msg.text}</span>}
       </div>
     </div>

@@ -9,12 +9,20 @@ import { loadLedgerState } from "@/lib/amendment-server";
 import AmendmentEditor, { Findings } from "@/components/AmendmentEditor";
 import AmendmentComparison from "@/components/AmendmentComparison";
 import AmendmentAppliedActions from "@/components/AmendmentAppliedActions";
-import { applyAmendment, deleteAmendment, reloadBefore, saveAmendment, unapplyAmendment } from "../actions";
+import { applyAmendment, deleteAmendment, reloadBefore, reviseAmendment, saveAmendment, setSubmitStatus, unapplyAmendment } from "../actions";
+import AmendmentSubmitStatus from "@/components/AmendmentSubmitStatus";
 
 export const dynamic = "force-dynamic";
 
-export default async function AmendmentPage({ params }: { params: Promise<{ id: string; yearId: string; amendmentId: string }> }) {
+export default async function AmendmentPage({
+  params,
+  searchParams,
+}: {
+  params: Promise<{ id: string; yearId: string; amendmentId: string }>;
+  searchParams: Promise<{ edit?: string }>;
+}) {
   const p = await params;
+  const editing = (await searchParams).edit === "1";
   const projectId = idOf(p.id);
   const projectYearId = idOf(p.yearId);
   const amendmentId = idOf(p.amendmentId);
@@ -28,7 +36,13 @@ export default async function AmendmentPage({ params }: { params: Promise<{ id: 
     },
   });
   if (!a || a.projectYearId !== projectYearId || a.projectYear.projectId !== projectId) notFound();
-  const state = await loadLedgerState(projectYearId);
+  const [state, later] = await Promise.all([
+    loadLedgerState(projectYearId),
+    a.status === "APPLIED"
+      ? prisma.budgetAmendment.count({ where: { projectYearId, status: "APPLIED", id: { not: a.id }, appliedAt: { gt: a.appliedAt ?? new Date(0) } } })
+      : Promise.resolve(0),
+  ]);
+  const revisions = new Set(a.transactions.map((t) => / 수정(\d+)\]/.exec(t.description ?? "")?.[1]).filter(Boolean)).size;
   const lines: AmendLine[] = a.lines.map((l) => ({
     key: l.id,
     itemName: l.itemName,
@@ -52,8 +66,14 @@ export default async function AmendmentPage({ params }: { params: Promise<{ id: 
         <span className={`rounded px-2 py-0.5 text-xs font-semibold ${a.status === "APPLIED" ? "bg-green-100 text-green-700" : "bg-amber-100 text-amber-700"}`}>
           {a.status === "APPLIED" ? `반영됨 ${a.appliedAt ? ymd(a.appliedAt) : ""}` : "초안"}
         </span>
+        {revisions > 0 && <span className="rounded bg-violet-100 px-2 py-0.5 text-xs font-semibold text-violet-700">수정 {revisions}회</span>}
+        {editing && a.status === "APPLIED" && <span className="rounded bg-violet-600 px-2 py-0.5 text-xs font-semibold text-white">수정 중</span>}
       </div>
       <p className="mt-1 break-keep text-sm text-slate-500 print:hidden">{subject}</p>
+
+      <div className="mt-4">
+        <AmendmentSubmitStatus amendmentId={a.id} value={a.submitStatus} applied={a.status === "APPLIED"} setStatus={setSubmitStatus} />
+      </div>
 
       <div className="mt-5">
         {a.status === "DRAFT" ? (
@@ -68,6 +88,23 @@ export default async function AmendmentPage({ params }: { params: Promise<{ id: 
             reload={reloadBefore}
             remove={deleteAmendment}
           />
+        ) : editing && !later && a.submitStatus !== "APPROVED" ? (
+          <div className="space-y-4">
+            <p className="break-keep rounded-xl border border-violet-200 bg-violet-50 p-4 text-sm text-violet-900">
+              반려·보완으로 금액을 고칩니다. <b>변경 전</b>은 원래 협약 기준 그대로 두고 <b>변경 후</b>만 고치세요. 수정 반영하면 기존 조정 레코드는 그대로 두고, 지금 반영된 값과의 차액만큼 <b>정정 조정 레코드</b>가 장부에 추가됩니다. 줄 추가(신설)도 됩니다.
+            </p>
+            <AmendmentEditor
+              key={`revise-${a.updatedAt.getTime()}`}
+              mode="revise"
+              amendmentId={a.id}
+              initial={{ title: a.title, effectiveDate: ymd(a.effectiveDate), reason: a.reason ?? "", lines }}
+              spentBySub={[...state.spentBySub]}
+              spentByItem={[...state.spentByItem]}
+              subjectLabel={subject}
+              revise={reviseAmendment}
+              cancelHref={`${base}/amendments/${a.id}`}
+            />
+          </div>
         ) : (
           <div className="space-y-5">
             <div className="rounded-xl border border-slate-200 bg-white p-4 text-sm text-slate-700 print:hidden">
@@ -81,7 +118,7 @@ export default async function AmendmentPage({ params }: { params: Promise<{ id: 
             </div>
             <div className="print:hidden"><Findings findings={review(lines, state.spentBySub, state.spentByItem)} /></div>
             <AmendmentComparison lines={lines} subtitle={subject} />
-            <AmendmentAppliedActions amendmentId={a.id} lines={lines} unapply={unapplyAmendment} />
+            <AmendmentAppliedActions amendmentId={a.id} lines={lines} unapply={unapplyAmendment} editHref={later || a.submitStatus === "APPROVED" ? null : `${base}/amendments/${a.id}?edit=1`} lockReason={a.submitStatus === "APPROVED" ? "승인됨 — 수정 불가" : "수정 불가 — 뒤에 반영된 협약변경 있음"} />
           </div>
         )}
       </div>

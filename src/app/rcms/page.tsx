@@ -13,7 +13,7 @@ const dt = (d: Date) => `${ymd(d)} ${d.toISOString().slice(11, 16)}`;
 export default async function RcmsPage() {
   const [years, imports] = await Promise.all([
     prisma.projectYear.findMany({
-      where: { ledgerType: "PROJECT" },
+      where: { ledgerType: "PROJECT", project: { hiddenAt: null } },
       orderBy: [{ projectId: "asc" }, { yearNo: "asc" }],
       include: yearInclude,
     }),
