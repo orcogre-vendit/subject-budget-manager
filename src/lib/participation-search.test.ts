@@ -1,7 +1,7 @@
 // 참여율 "잔액 최소" 파레토 탐색 검증 — npm test
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { baseAmount, rowAmount, type PlanRow } from "./participation";
+import { baseAmount, giveRemainder, peakRateByResearcher, rateCap, rowAmount, solveRates, type PlanRow } from "./participation";
 import { applyCandidate, paretoRates, type Candidate } from "./participation-search";
 
 const row = (key: string, fundType: PlanRow["fundType"], salary: number, months: number, rateBp: number, locked = false): PlanRow => ({
@@ -45,10 +45,8 @@ function check(rows: PlanRow[], fund: PlanRow["fundType"], target: number, cand:
   const total = applied.filter((r) => r.fundType === fund).reduce((s, r) => s + rowAmount(r), 0);
   assert.ok(total <= target, "목표 초과");
   assert.equal(target - total, cand.residual, "잔액 계산이 화면 계산(rowAmount)과 다름");
-  // 사람별 참여율 합 ≤ 100%
-  const per = new Map<string, number>();
-  for (const r of applied) per.set(r.researcherId, (per.get(r.researcherId) ?? 0) + r.rateBp);
-  for (const [who, bp] of per) assert.ok(bp <= 10000, `${who} 참여율 합 ${bp} > 100%`);
+  // 사람별 같은 달 참여율 합 ≤ 100%
+  for (const [who, pk] of peakRateByResearcher(applied)) assert.ok(pk.peak <= 10000, `${who} ${pk.month} 참여율 ${pk.peak} > 100%`);
   return applied;
 }
 
@@ -122,4 +120,74 @@ test("사람이 많아도(8명) 200ms 안, 목표 초과·100% 초과 없음", (
 test("고정 줄이 목표보다 크면 안내", () => {
   const res = paretoRates([row("a:c", "CASH", 100_000_000, 12, 10000, true), row("b:c", "CASH", 50_000_000, 12, 0)], "CASH", 1_000_000, 1, rowAmount);
   assert.equal(res.ok, false);
+});
+
+const span = (key: string, fundType: PlanRow["fundType"], salary: number, start: string, end: string, rateBp: number, locked = false): PlanRow => ({
+  key,
+  researcherId: key.split(":")[0],
+  fundType,
+  startMonth: start,
+  endMonth: end,
+  baseSalary: salary,
+  rateBp,
+  locked,
+});
+
+test("100% 제한은 같은 달에 겹치는 줄끼리만 — 기간이 안 겹치면 현금 100% + 현물 100% 가능", () => {
+  const cash = span("임채성:c", "CASH", 83_000_000, "2026-11", "2026-12", 10000, true);
+  const kind = span("임채성:k", "IN_KIND", 83_000_000, "2027-01", "2027-02", 0);
+  const rows = [cash, kind];
+  assert.equal(rateCap(rows, [kind], kind, 1), 10000);
+  const pk = peakRateByResearcher([cash, { ...kind, rateBp: 10000 }]).get("임채성")!;
+  assert.equal(pk.peak, 10000);
+  assert.equal(pk.total, 20000);
+  // 겹치면 남는 만큼만
+  const kind2 = span("임채성:k", "IN_KIND", 83_000_000, "2026-12", "2027-02", 0);
+  assert.equal(rateCap([cash, kind2], [kind2], kind2, 1), 0);
+  const kind3 = { ...kind2, key: "임채성:k3" };
+  const half = span("임채성:c", "CASH", 83_000_000, "2026-11", "2026-12", 3000, true);
+  assert.equal(rateCap([half, kind3], [kind3], kind3, 100), 7000);
+  // 자동 계산도 겹치지 않는 기간은 100% 까지 채운다
+  const solved = solveRates(rows, "IN_KIND", 13_833_333, 1, "uniform");
+  assert.equal(solved.find((r) => r.key === "임채성:k")!.rateBp, 10000);
+});
+
+test("잔액 넣어주기 — 운영 계획(RS-2026-25583687) 기준, 유성근에게: 연봉·참여율 그대로 계상액에 잔액만 더함", () => {
+  const rows: PlanRow[] = [
+    span("김윤후:c", "CASH", 50_000_000, "2026-06", "2026-12", 983),
+    span("박수연:c", "CASH", 93_000_000, "2026-06", "2026-12", 979),
+    span("유성근:c", "CASH", 75_000_000, "2026-06", "2026-12", 984),
+    span("임채성:c", "CASH", 83_000_000, "2026-11", "2026-12", 10000, true),
+    span("최예지:c", "CASH", 64_500_000, "2026-06", "2026-12", 979),
+    span("유성근:k", "IN_KIND", 75_000_000, "2026-06", "2027-02", 786),
+    span("박수연:k", "IN_KIND", 93_000_000, "2026-06", "2027-02", 796),
+    span("임채성:k", "IN_KIND", 83_000_000, "2027-01", "2027-02", 10000),
+    span("최예지:k", "IN_KIND", 64_500_000, "2026-06", "2027-02", 795),
+    span("김윤후:k", "IN_KIND", 50_000_000, "2026-06", "2027-02", 786),
+  ];
+  const sum = (rs: PlanRow[], f: PlanRow["fundType"]) => rs.filter((r) => r.fundType === f).reduce((s, r) => s + rowAmount(r), 0);
+  assert.equal(30_000_000 - sum(rows, "CASH"), 22);
+  assert.equal(30_600_000 - sum(rows, "IN_KIND"), 5);
+
+  const c = giveRemainder(rows, "CASH", 30_000_000, "유성근:c");
+  assert.ok(c.ok);
+  if (!c.ok) return;
+  assert.equal(c.extra, 22);
+  const y = c.rows.find((r) => r.key === "유성근:c")!;
+  assert.equal(rowAmount(y), 4_305_022);
+  assert.equal(y.baseSalary, 75_000_000);
+  assert.equal(y.rateBp, 984);
+  assert.ok(y.locked);
+  assert.equal(sum(c.rows, "CASH"), 30_000_000);
+
+  const k = giveRemainder(c.rows, "IN_KIND", 30_600_000, "유성근:k");
+  assert.ok(k.ok);
+  if (!k.ok) return;
+  assert.equal(rowAmount(k.rows.find((r) => r.key === "유성근:k")!), 4_421_255);
+  assert.equal(sum(k.rows, "IN_KIND"), 30_600_000);
+  // 다시 눌러도 같은 결과(이미 넣은 잔액을 다시 계산)
+  const again = giveRemainder(k.rows, "IN_KIND", 30_600_000, "유성근:k");
+  assert.ok(again.ok && again.extra === 5);
+  // 합계가 이미 목표보다 크면 거절
+  assert.equal(giveRemainder(rows, "CASH", 29_000_000, "유성근:c").ok, false);
 });

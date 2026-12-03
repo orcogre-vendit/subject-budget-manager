@@ -87,7 +87,7 @@ export default async function ParticipationPage({ searchParams }: { searchParams
           baseSalary: p.baseSalary,
           rateBp: p.rateBp,
           locked: !!p.rateLocked,
-          amountOverride: null, // 1.7.0 부터 쓰지 않음 (저장 시 지워짐)
+          amountOverride: p.amountOverride ?? null, // 잔액 넣어주기로 지정한 계상액
         }))}
         save={saveParticipation}
       />

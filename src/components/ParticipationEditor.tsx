@@ -5,12 +5,13 @@ import { useMemo, useRef, useState } from "react";
 import {
   FUND_LABEL,
   FULL_BP,
-  fitExact,
+  extraOf,
   fmtRate,
+  giveRemainder,
   monthlyPay,
   monthsBetween,
   parseRate,
-  rateByResearcher,
+  peakRateByResearcher,
   rowAmount,
   solveRates,
   type FundType,
@@ -76,8 +77,8 @@ export default function ParticipationEditor({
   const [status, setStatus] = useState<{ ok: boolean; text: string } | null>(null);
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
-  /** 딱 맞추기로 연봉을 조정한 줄 → 조정 전 연봉 (그 줄을 손으로 고치면 지운다) */
-  const [salaryAdj, setSalaryAdj] = useState<Record<string, number>>({});
+  /** 그룹별 잔액을 넣어줄 줄 key */
+  const [remainderTo, setRemainderTo] = useState<Partial<Record<FundType, string>>>({});
   /** 잔액 최소 계산의 후보(파레토 프론트 대표 해) — 그룹별, 고른 번호 */
   const [pareto, setPareto] = useState<Partial<Record<FundType, { res: ParetoOk; picked: number }>>>({});
 
@@ -90,7 +91,6 @@ export default function ParticipationEditor({
   const update = (key: string, patch: Partial<Row>) => {
     // 계상액에 영향을 주는 값을 바꾸면 끝전 맞춤은 풀린다
     const affects = "baseSalary" in patch || "rateBp" in patch || "startMonth" in patch || "endMonth" in patch;
-    if (affects) setSalaryAdj((p) => { if (!(key in p)) return p; const n = { ...p }; delete n[key]; return n; });
     setRows((prev) => prev.map((r) => (r.key === key ? { ...r, ...patch, ...(affects ? { amountOverride: null } : {}) } : r)));
     setDirty(true);
   };
@@ -105,26 +105,21 @@ export default function ParticipationEditor({
     setRows((prev) => prev.filter((r) => r.key !== key));
     setDirty(true);
   };
-  const fit = (fundType: FundType) => {
-    const res = fitExact(rows, fundType, targets[fundType]);
-    if (!res.ok) {
-      setStatus({ ok: false, text: `${FUND_LABEL[fundType]}: ${res.reason}` });
-      return;
-    }
-    const who = nameOf.get(rows.find((r) => r.key === res.key)?.researcherId ?? "") ?? "마지막 사람";
-    const delta = res.salaryTo - res.salaryFrom;
+  /** 잔액 넣어주기 — 고른 사람의 계상액에 남은 금액을 더한다(연봉·참여율 그대로) */
+  const giveRest = (fundType: FundType) => {
+    const list = rows.filter((r) => r.fundType === fundType && r.researcherId);
+    const key = remainderTo[fundType] && list.some((r) => r.key === remainderTo[fundType]) ? remainderTo[fundType]! : list[list.length - 1]?.key;
+    if (!key) return setStatus({ ok: false, text: `${FUND_LABEL[fundType]}: 잔액을 넣어줄 사람을 고르세요.` });
+    const res = giveRemainder(rows, fundType, targets[fundType], key);
+    if (!res.ok) return setStatus({ ok: false, text: `${FUND_LABEL[fundType]}: ${res.reason}` });
     setRows(res.rows as Row[]);
-    setRateText({});
-    setSalaryAdj((p) => {
-      const n = { ...p };
-      if (delta) n[res.key] = p[res.key] ?? res.salaryFrom;
-      else delete n[res.key];
-      return n;
-    });
     setDirty(true);
+    const who = nameOf.get(rows.find((r) => r.key === key)?.researcherId ?? "") ?? "?";
     setStatus({
       ok: true,
-      text: `${FUND_LABEL[fundType]}: ${who} 참여율 ${fmtRate(res.rateBp)}%${delta ? `, 기준연봉 ${res.salaryFrom.toLocaleString("ko-KR")} → ${res.salaryTo.toLocaleString("ko-KR")}원 (+${delta.toLocaleString("ko-KR")}원)` : ""} → 목표와 딱 맞음 (🔒 고정됨)`,
+      text: res.extra
+        ? `${FUND_LABEL[fundType]}: 잔액 ${won(res.extra)}을 ${who} 계상액에 넣었습니다 (연봉·참여율 그대로, 🔒 고정) → 목표와 딱 맞음`
+        : `${FUND_LABEL[fundType]}: 남은 잔액이 없습니다 — ${who} 계상액은 참여율 계산값 그대로입니다.`,
     });
   };
   const solve = (fundType: FundType) => {
@@ -157,7 +152,7 @@ export default function ParticipationEditor({
 
   const groups: FundType[] = ["CASH", "IN_KIND"];
   const sumOf = (f: FundType) => rows.filter((r) => r.fundType === f).reduce((s, r) => s + rowAmount(r), 0);
-  const perPerson = rateByResearcher(rows.filter((r) => r.researcherId));
+  const perPerson = peakRateByResearcher(rows.filter((r) => r.researcherId));
 
   const onSave = async () => {
     setSaving(true);
@@ -266,15 +261,27 @@ export default function ParticipationEditor({
                 >
                   🧮 {FUND_LABEL[g]} 참여율 자동 계산
                 </button>
-                <button
-                  type="button"
-                  onClick={() => fit(g)}
-                  disabled={!list.length || targets[g] <= 0}
-                  title="마지막 줄의 참여율을 0.01% 단위로 올리고, 남는 우수리는 그 사람 기준연봉을 몇 원 올려 목표와 원 단위까지 맞춥니다"
-                  className="rounded-lg bg-emerald-600 px-3 py-1.5 text-sm font-semibold text-white hover:bg-emerald-500 disabled:opacity-40"
-                >
-                  🎯 마지막 사람으로 딱 맞추기
-                </button>
+                <span className="inline-flex items-stretch overflow-hidden rounded-lg border border-emerald-600">
+                  <select
+                    value={remainderTo[g] && list.some((r) => r.key === remainderTo[g]) ? remainderTo[g] : list[list.length - 1]?.key ?? ""}
+                    onChange={(e) => setRemainderTo((p) => ({ ...p, [g]: e.target.value }))}
+                    title="남는 잔액을 받을 사람"
+                    className="bg-white px-2 text-sm text-slate-700 outline-none"
+                  >
+                    {list.filter((r) => r.researcherId).map((r) => (
+                      <option key={r.key} value={r.key}>{nameOf.get(r.researcherId) ?? "?"}</option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    onClick={() => giveRest(g)}
+                    disabled={!list.some((r) => r.researcherId) || targets[g] <= 0}
+                    title="목표와 합계의 차이(잔액)를 고른 사람의 계상액에 그대로 더합니다. 기준연봉·참여율은 바꾸지 않습니다."
+                    className="bg-emerald-600 px-3 py-1.5 text-sm font-semibold text-white hover:bg-emerald-500 disabled:opacity-40"
+                  >
+                    💰 잔액 넣어주기
+                  </button>
+                </span>
               </div>
             </div>
             {pareto[g] && (() => {
@@ -309,7 +316,7 @@ export default function ParticipationEditor({
                   </ul>
                   {res.minResidual > 0 && (
                     <p className="mt-2 text-xs text-amber-800">
-                      이 조건에서 가능한 최소 잔액입니다 ({won(res.minResidual)}). 🔒 고정한 줄의 계상액이나 연봉·개월 조합 때문에 원 단위까지 딱 떨어지는 참여율이 없습니다. 0원이 꼭 필요하면 &ldquo;🎯 마지막 사람으로 딱 맞추기&rdquo;(기준연봉 조정)를 쓰세요.
+                      이 조건에서 가능한 최소 잔액입니다 ({won(res.minResidual)}). 🔒 고정한 줄의 계상액이나 연봉·개월 조합 때문에 원 단위까지 딱 떨어지는 참여율이 없습니다. 0원이 꼭 필요하면 &ldquo;💰 잔액 넣어주기&rdquo;로 남은 금액을 한 사람 계상액에 넣으세요.
                     </p>
                   )}
                   {(res.timedOut || res.pinned > 0) && (
@@ -348,7 +355,9 @@ export default function ParticipationEditor({
                   )}
                   {list.map((r) => {
                     const months = monthsBetween(r.startMonth, r.endMonth);
-                    const over = (perPerson.get(r.researcherId) ?? 0) > FULL_BP;
+                    const pk = perPerson.get(r.researcherId);
+                    const over = (pk?.peak ?? 0) > FULL_BP;
+                    const extra = extraOf(r);
                     return (
                       <tr key={r.key} className="border-b border-slate-100 last:border-0">
                         <td className="px-3 py-2">
@@ -372,13 +381,8 @@ export default function ParticipationEditor({
                             value={r.baseSalary ? r.baseSalary.toLocaleString("ko-KR") : ""}
                             placeholder="0"
                             onChange={(e) => update(r.key, { baseSalary: toInt(e.target.value) })}
-                            className={`${cell} w-36 text-right ${salaryAdj[r.key] !== undefined ? "border-emerald-400 bg-emerald-50" : ""}`}
+                            className={`${cell} w-36 text-right`}
                           />
-                          {salaryAdj[r.key] !== undefined && (
-                            <span className="block text-[10px] font-semibold text-emerald-700" title={`조정 전 ${salaryAdj[r.key].toLocaleString("ko-KR")}원`}>
-                              우수리 맞춤 +{(r.baseSalary - salaryAdj[r.key]).toLocaleString("ko-KR")}원
-                            </span>
-                          )}
                         </td>
                         <td className="whitespace-nowrap px-3 py-2 text-right">
                           <input
@@ -401,11 +405,17 @@ export default function ParticipationEditor({
                           >
                             🔒
                           </button>
-                          {over && <p className="mt-0.5 text-[10px] font-semibold text-red-600">이 사람 합계 {fmtRate(perPerson.get(r.researcherId) ?? 0)}% (100% 초과)</p>}
+                          {over && <p className="mt-0.5 text-[10px] font-semibold text-red-600">{pk?.month} 참여율 {fmtRate(pk?.peak ?? 0)}% (같은 달 100% 초과)</p>}
                         </td>
                         <td className="whitespace-nowrap px-3 py-2 text-right text-slate-600">{monthlyPay(r.baseSalary, r.rateBp).toLocaleString("ko-KR")}</td>
                         <td className="whitespace-nowrap px-3 py-2 text-right font-semibold text-slate-900">
                           {rowAmount(r).toLocaleString("ko-KR")}
+                          {extra !== 0 && (
+                            <span className="block text-[10px] font-semibold text-emerald-700" title="잔액 넣어주기로 더한 금액. 연봉·참여율·기간을 고치면 지워집니다">
+                              잔액 {extra > 0 ? "+" : ""}{extra.toLocaleString("ko-KR")}원
+                              <button type="button" onClick={() => update(r.key, { amountOverride: null })} className="ml-1 text-slate-400 hover:text-red-600" aria-label="넣어준 잔액 빼기">✕</button>
+                            </span>
+                          )}
                         </td>
                         <td className="whitespace-nowrap px-3 py-2 text-right">
                           <button type="button" onClick={() => removeRow(r.key)} className="text-xs font-medium text-red-600 hover:underline">삭제</button>
@@ -439,18 +449,22 @@ export default function ParticipationEditor({
         <section className="rounded-xl border border-slate-200 bg-white p-4">
           <h2 className="text-base font-bold text-slate-900">연구원별 참여율 합계</h2>
           <ul className="mt-2 flex flex-wrap gap-2">
-            {[...perPerson.entries()].map(([id, bp]) => {
+            {[...perPerson.entries()].map(([id, pk]) => {
               const cashBp = rows.filter((r) => r.researcherId === id && r.fundType === "CASH").reduce((s, r) => s + r.rateBp, 0);
-              const kindBp = bp - cashBp;
+              const kindBp = pk.total - cashBp;
               return (
-                <li key={id} className={`rounded-lg border px-3 py-2 text-sm ${bp > FULL_BP ? "border-red-300 bg-red-50 text-red-700" : "border-slate-200 bg-slate-50 text-slate-700"}`}>
-                  <b>{nameOf.get(id) ?? "?"}</b> {fmtRate(bp)}%
-                  <span className="ml-1 text-xs text-slate-500">(현금 {fmtRate(cashBp)} · 현물 {fmtRate(kindBp)})</span>
+                <li key={id} className={`rounded-lg border px-3 py-2 text-sm ${pk.peak > FULL_BP ? "border-red-300 bg-red-50 text-red-700" : "border-slate-200 bg-slate-50 text-slate-700"}`}>
+                  <b>{nameOf.get(id) ?? "?"}</b> 월 최대 {fmtRate(pk.peak)}%
+                  <span className="ml-1 text-xs text-slate-500">
+                    (현금 {fmtRate(cashBp)} · 현물 {fmtRate(kindBp)}{pk.total !== pk.peak ? ` — 기간이 안 겹쳐 합 ${fmtRate(pk.total)}%여도 됨` : ""})
+                  </span>
                 </li>
               );
             })}
           </ul>
-          <p className="mt-2 text-[11px] text-slate-400">이 과제 연차 안의 합계입니다. 다른 과제 참여분은 따로 확인하세요 (연구자 총 참여율 100% 이내).</p>
+          <p className="mt-2 text-[11px] text-slate-400">
+            100% 제한은 같은 달에 겹치는 참여끼리만 봅니다 (현금·현물 기간이 안 겹치면 합이 100%를 넘어도 됨). 이 과제 연차 안의 값이며, 다른 과제 참여분은 따로 확인하세요.
+          </p>
         </section>
       )}
 

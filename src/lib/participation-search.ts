@@ -8,7 +8,7 @@
 // 탐색: 균등 참여율 k0 = floor(T' × 120000 ÷ Σc) 를 기준으로, n−1명은 k0 ± W 단계를 전수 탐색하고
 // 마지막 1명(단위 금액이 가장 작은 사람)은 남은 금액으로 직접 구한다(버림). W = 10 → 20 → 40, 잔액 0 을 찾으면 멈춘다.
 // 조합이 너무 많으면(사람이 많으면) 단위 금액이 큰 사람부터 균등값에 묶어 두고 나머지만 탐색한다. 시간 상한 약 180ms.
-import { FULL_BP, amountOf, monthsBetween, type FundType, type PlanRow } from "@/lib/participation";
+import { FULL_BP, amountOf, monthsBetween, rateCap, type FundType, type PlanRow } from "@/lib/participation";
 
 const DENOM = 12 * FULL_BP;
 const W_STEPS = [10, 20, 40];
@@ -55,20 +55,17 @@ function now(): number {
   return typeof performance !== "undefined" ? performance.now() : Date.now();
 }
 
-/** 고정하지 않은 줄과 사람별 참여율 상한(단위 배수). solveRates 와 같은 규칙 */
+/** 고정하지 않은 줄과 사람별 참여율 상한(단위 배수). solveRates 와 같은 규칙 — 같은 달에 겹치는 줄끼리만 100% 제한 */
 function freeVars(rows: PlanRow[], fundType: FundType, unit: number) {
   const group = rows.filter((r) => r.fundType === fundType);
   const free = group.filter((r) => !r.locked && r.baseSalary > 0 && monthsBetween(r.startMonth, r.endMonth) > 0);
   const fixedRows = group.filter((r) => !free.includes(r));
-  const others = new Map<string, number>();
-  for (const r of rows) if (!free.includes(r)) others.set(r.researcherId, (others.get(r.researcherId) ?? 0) + r.rateBp);
-  const freeCount = new Map<string, number>();
-  for (const r of free) freeCount.set(r.researcherId, (freeCount.get(r.researcherId) ?? 0) + 1);
-  const vars: Var[] = free.map((r) => {
-    const left = Math.max(0, FULL_BP - (others.get(r.researcherId) ?? 0));
-    const per = Math.floor(left / (freeCount.get(r.researcherId) ?? 1));
-    return { key: r.key, c: Math.trunc(r.baseSalary) * monthsBetween(r.startMonth, r.endMonth), capSteps: Math.floor(per / unit), cur: r.rateBp };
-  });
+  const vars: Var[] = free.map((r) => ({
+    key: r.key,
+    c: Math.trunc(r.baseSalary) * monthsBetween(r.startMonth, r.endMonth),
+    capSteps: Math.floor(rateCap(rows, free, r, unit) / unit),
+    cur: r.rateBp,
+  }));
   return { vars, fixedRows };
 }
 
