@@ -316,7 +316,7 @@ export default function ParticipationEditor({
                   </ul>
                   {res.minResidual > 0 && (
                     <p className="mt-2 text-xs text-amber-800">
-                      이 조건에서 가능한 최소 잔액입니다 ({won(res.minResidual)}). 🔒 고정한 줄의 계상액이나 연봉·개월 조합 때문에 원 단위까지 딱 떨어지는 참여율이 없습니다. 0원이 꼭 필요하면 &ldquo;🎯 마지막 사람으로 딱 맞추기&rdquo;(기준연봉 조정)를 쓰세요.
+                      이 조건에서 가능한 최소 잔액입니다 ({won(res.minResidual)}). 🔒 고정한 줄의 계상액이나 연봉·개월 조합 때문에 원 단위까지 딱 떨어지는 참여율이 없습니다. 0원이 꼭 필요하면 &ldquo;💰 잔액 넣어주기&rdquo;로 남은 금액을 한 사람 계상액에 넣으세요.
                     </p>
                   )}
                   {(res.timedOut || res.pinned > 0) && (
