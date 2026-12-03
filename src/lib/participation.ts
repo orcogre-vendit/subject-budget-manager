@@ -18,7 +18,7 @@ export type PlanRow = {
   baseSalary: number; // 기준연봉(원)
   rateBp: number; // 참여율(0.01% 단위)
   locked: boolean; // 참여율 고정(자동 계산에서 제외)
-  /** (1.6.0 의 끝전 맞춤 잔재) 지정 계상액. 1.7.0 부터 딱 맞추기는 연봉을 조정하므로 새로 생기지 않는다 */
+  /** 잔액 넣어주기로 지정한 계상액 = 참여율 계산값 + 넣어준 잔액. 연봉·참여율·기간을 고치거나 자동 계산하면 지워진다 */
   amountOverride?: number | null;
 };
 
@@ -65,16 +65,79 @@ export function baseAmount(r: Pick<PlanRow, "baseSalary" | "rateBp" | "startMont
   return amountOf(Math.trunc(r.baseSalary) * m, Math.trunc(r.rateBp));
 }
 
-/** 이 줄의 계상액. 1.6.0 의 끝전 지정(amountOverride)은 1.7.0 에서 계산식이 바뀌어 맞지 않으므로 무시한다 */
-export function rowAmount(r: Pick<PlanRow, "baseSalary" | "rateBp" | "startMonth" | "endMonth">): number {
-  return baseAmount(r);
+/** 이 줄의 계상액 — 잔액 넣어주기로 지정한 값이 있으면 그 값, 없으면 참여율 계산값 */
+export function rowAmount(r: Pick<PlanRow, "baseSalary" | "rateBp" | "startMonth" | "endMonth" | "amountOverride">): number {
+  return r.amountOverride != null ? r.amountOverride : baseAmount(r);
 }
 
-/** 사람별 참여율 합(같은 계획 안의 모든 행 — 현금+현물) */
-export function rateByResearcher(rows: PlanRow[]): Map<string, number> {
-  const m = new Map<string, number>();
-  for (const r of rows) m.set(r.researcherId, (m.get(r.researcherId) ?? 0) + r.rateBp);
-  return m;
+/** 이 줄에 넣어준 잔액 (지정 계상액 − 참여율 계산값). 없으면 0 */
+export function extraOf(r: Pick<PlanRow, "baseSalary" | "rateBp" | "startMonth" | "endMonth" | "amountOverride">): number {
+  return r.amountOverride != null ? r.amountOverride - baseAmount(r) : 0;
+}
+
+/** "YYYY-MM" → 월 번호. 잘못된 값이면 NaN */
+function monthIndex(ym: string): number {
+  const m = MONTH_RE.exec(ym);
+  return m ? Number(m[1]) * 12 + Number(m[2]) - 1 : NaN;
+}
+function spanOf(r: Pick<PlanRow, "startMonth" | "endMonth">): [number, number] | null {
+  const a = monthIndex(r.startMonth);
+  const b = monthIndex(r.endMonth);
+  return Number.isFinite(a) && Number.isFinite(b) && b >= a ? [a, b] : null;
+}
+const overlaps = (x: [number, number], y: [number, number]) => x[0] <= y[1] && y[0] <= x[1];
+
+/**
+ * 사람별 월 최대 참여율 — 참여율 100% 제한은 "같은 달에 겹치는 줄"끼리만 적용한다.
+ * 예: 현금 11~12월 100% + 현물 1~2월 100% 는 겹치는 달이 없어 최대 100% (문제 없음).
+ * 반환: researcherId → { peak: 가장 높은 달의 합(bp), month: 그 달 "YYYY-MM", total: 단순 합(현금+현물 표시용) }
+ */
+export function peakRateByResearcher(rows: PlanRow[]): Map<string, { peak: number; month: string; total: number }> {
+  const out = new Map<string, { peak: number; month: string; total: number }>();
+  const byPerson = new Map<string, PlanRow[]>();
+  for (const r of rows) {
+    if (!r.researcherId) continue;
+    byPerson.set(r.researcherId, [...(byPerson.get(r.researcherId) ?? []), r]);
+  }
+  for (const [id, list] of byPerson) {
+    const total = list.reduce((s, r) => s + r.rateBp, 0);
+    const spans = list.map((r) => ({ r, sp: spanOf(r) })).filter((x) => x.sp && x.r.rateBp > 0) as { r: PlanRow; sp: [number, number] }[];
+    let peak = 0;
+    let at = NaN;
+    // 합이 바뀌는 곳은 어떤 줄의 시작 달뿐이므로 시작 달들만 보면 된다
+    for (const { sp } of spans) {
+      const mth = sp[0];
+      const sum = spans.reduce((s, x) => s + (x.sp[0] <= mth && mth <= x.sp[1] ? x.r.rateBp : 0), 0);
+      if (sum > peak) {
+        peak = sum;
+        at = mth;
+      }
+    }
+    const month = Number.isFinite(at) ? `${Math.floor(at / 12)}-${String((at % 12) + 1).padStart(2, "0")}` : "";
+    out.set(id, { peak, month, total });
+  }
+  return out;
+}
+
+/**
+ * 자동 계산할 줄의 참여율 상한(bp, 단위 배수로 버림) — 100% − (이 줄 기간과 겹치는 달에 같은 사람의 다른 줄 참여율 합의 최댓값).
+ * 같은 사람의 자동 계산 줄이 여러 개 겹치면 남는 몫을 그 수로 나눈다(보수적으로).
+ */
+export function rateCap(rows: PlanRow[], free: PlanRow[], r: PlanRow, unit: number): number {
+  const sp = spanOf(r);
+  if (!sp) return 0;
+  const fixedSame = rows.filter((x) => x !== r && x.researcherId === r.researcherId && !free.includes(x));
+  let used = 0;
+  for (let m = sp[0]; m <= sp[1]; m++) {
+    const sum = fixedSame.reduce((s, x) => {
+      const xs = spanOf(x);
+      return s + (xs && xs[0] <= m && m <= xs[1] ? x.rateBp : 0);
+    }, 0);
+    if (sum > used) used = sum;
+  }
+  const sharing = free.filter((x) => x.researcherId === r.researcherId && (() => { const xs = spanOf(x); return xs ? overlaps(xs, sp) : false; })()).length || 1;
+  const per = Math.floor(Math.max(0, FULL_BP - used) / sharing);
+  return per - (per % Math.max(1, unit));
 }
 
 export type SolveMode = "uniform" | "fill";
@@ -93,16 +156,9 @@ export function solveRates(rows: PlanRow[], fundType: FundType, target: number, 
   const fixed = group.filter((r) => !free.includes(r)).reduce((s, r) => s + rowAmount(r), 0);
   const budget = target - fixed;
 
-  // 사람별 상한: 100% − (이 사람의 다른 행 참여율). 자유 행끼리는 같은 사람 중복을 고려해 행 수로 나눈다
-  const others = new Map<string, number>();
-  for (const r of rows) if (!free.includes(r)) others.set(r.researcherId, (others.get(r.researcherId) ?? 0) + r.rateBp);
-  const freeCount = new Map<string, number>();
-  for (const r of free) freeCount.set(r.researcherId, (freeCount.get(r.researcherId) ?? 0) + 1);
-  const cap = (r: PlanRow) => {
-    const left = FULL_BP - (others.get(r.researcherId) ?? 0);
-    const per = Math.floor(Math.max(0, left) / (freeCount.get(r.researcherId) ?? 1));
-    return per - (per % unit);
-  };
+  // 사람별 상한: 같은 달에 겹치는 다른 줄 참여율을 뺀 나머지 (겹치지 않는 기간은 서로 상관없음)
+  const caps = new Map(free.map((r) => [r.key, rateCap(rows, free, r, unit)]));
+  const cap = (r: PlanRow) => caps.get(r.key) ?? 0;
 
   const sumAt = (bp: number) => free.reduce((s, r) => s + baseAmount({ ...r, rateBp: Math.min(bp, cap(r)) }), 0);
 
@@ -140,57 +196,26 @@ export function solveRates(rows: PlanRow[], fundType: FundType, target: number, 
   return rows.map((r) => (next.has(r.key) ? { ...r, rateBp: next.get(r.key)!, amountOverride: null } : r));
 }
 
-export type FitResult =
-  | { ok: true; rows: PlanRow[]; key: string; rateBp: number; salaryFrom: number; salaryTo: number }
+export type RemainderResult =
+  | { ok: true; rows: PlanRow[]; key: string; extra: number }
   | { ok: false; reason: string };
 
 /**
- * 마지막 사람으로 딱 맞추기 — 그룹의 마지막 줄 참여율을 0.01% 단위로 올려 목표에 최대한 붙이고,
- * 남는 우수리는 그 사람의 기준연봉을 조금 올려서(원 단위) 합계를 목표와 같게 만든다.
- * 계상액 = floor(연봉 × 참여율 × 개월 ÷ 12) 이라 연봉 1원이 계상액 1원 미만으로 움직여 원 단위까지 맞출 수 있다.
- * 그 줄은 🔒 고정해서 이후 자동 계산에서 바뀌지 않게 한다.
+ * 잔액 넣어주기 — 그룹의 계상액 합계와 목표의 차이(잔액)를 고른 사람의 계상액에 그대로 더한다.
+ * 기준연봉·참여율은 바꾸지 않고 그 줄의 계상액만 "참여율 계산값 + 잔액"으로 지정하며, 그 줄은 🔒 고정한다.
+ * 이미 넣어준 잔액이 있으면 다시 계산해 바꾼다(다른 줄이 바뀌어도 다시 누르면 맞춰짐).
  */
-export function fitExact(rows: PlanRow[], fundType: FundType, target: number): FitResult {
-  const group = rows.filter((r) => r.fundType === fundType);
-  const last = [...group].reverse().find((r) => r.baseSalary > 0 && monthsBetween(r.startMonth, r.endMonth) > 0);
-  if (!last) return { ok: false, reason: "기준연봉과 참여기간이 들어간 줄이 없습니다." };
-  const others = group.filter((r) => r !== last).reduce((s, r) => s + rowAmount(r), 0);
-  const need = target - others;
-  if (need < 0) return { ok: false, reason: `다른 사람들 계상액이 이미 목표보다 ${(-need).toLocaleString("ko-KR")}원 많습니다.` };
-
-  const used = rows.filter((r) => r !== last && r.researcherId === last.researcherId).reduce((s, r) => s + r.rateBp, 0);
-  const cap = Math.max(0, FULL_BP - used);
-  // 1) 지금 연봉으로 목표를 넘지 않는 가장 큰 참여율(0.01% 단위)
-  let lo = 0;
-  let hi = cap;
-  while (lo < hi) {
-    const mid = Math.ceil((lo + hi) / 2);
-    if (baseAmount({ ...last, rateBp: mid }) <= need) lo = mid;
-    else hi = mid - 1;
-  }
-  const amount = baseAmount({ ...last, rateBp: lo });
-  const remainder = need - amount;
-  if (remainder > 0 && lo === 0) return { ok: false, reason: "마지막 사람의 참여율을 0.01%도 줄 수 없어 맞출 수 없습니다." };
-  // 상한에 걸려 0.01% 한 단계보다 많이 모자라면 연봉을 크게 올려야 하므로 맞추지 않는다
-  const nextStep = baseAmount({ ...last, rateBp: lo + 1 }) - amount;
-  if (lo === cap && remainder > 0 && remainder >= Math.max(1, nextStep)) {
-    return { ok: false, reason: `마지막 사람이 참여율 상한(${fmtRate(cap)}%)에 걸려 ${remainder.toLocaleString("ko-KR")}원이 모자랍니다.` };
-  }
-  // 2) 우수리를 연봉으로: floor(S × bp × m / 120000) = need 가 되는 가장 작은 S
-  let salary = last.baseSalary;
-  if (remainder > 0) {
-    const m = BigInt(monthsBetween(last.startMonth, last.endMonth));
-    const k = BigInt(lo) * m; // 연봉 1원당 계상액 증가분 × 120000
-    const denom = BigInt(12 * FULL_BP);
-    salary = Number((BigInt(need) * denom + k - BigInt(1)) / k); // ceil(need × 120000 / k)
-    const at = (sv: number) => Number((BigInt(sv) * k) / denom);
-    // 한 해를 넘는 기간(1원당 1원 넘게 움직임)에서 정확히 안 떨어지면 맞출 수 없다
-    if (at(salary) !== need) {
-      return { ok: false, reason: `참여기간이 12개월을 넘어 연봉 1원 단위로도 ${remainder.toLocaleString("ko-KR")}원을 정확히 맞출 수 없습니다.` };
-    }
-  }
-  const out = rows.map((r) => (r === last ? { ...r, rateBp: lo, baseSalary: salary, locked: true, amountOverride: null } : r));
-  return { ok: true, rows: out, key: last.key, rateBp: lo, salaryFrom: last.baseSalary, salaryTo: salary };
+export function giveRemainder(rows: PlanRow[], fundType: FundType, target: number, key: string): RemainderResult {
+  const who = rows.find((r) => r.key === key && r.fundType === fundType);
+  if (!who) return { ok: false, reason: "잔액을 넣어줄 사람을 고르세요." };
+  if (who.baseSalary <= 0 || who.rateBp <= 0 || monthsBetween(who.startMonth, who.endMonth) <= 0)
+    return { ok: false, reason: "고른 사람의 기준연봉·참여율·참여기간을 먼저 넣으세요." };
+  const others = rows.filter((r) => r.fundType === fundType && r !== who).reduce((s, r) => s + rowAmount(r), 0);
+  const base = baseAmount(who);
+  const extra = target - others - base;
+  if (extra < 0) return { ok: false, reason: `계상액 합계가 목표보다 ${(-extra).toLocaleString("ko-KR")}원 많습니다. 참여율을 먼저 낮추세요.` };
+  const out = rows.map((r) => (r === who ? { ...r, locked: true, amountOverride: extra > 0 ? base + extra : null } : r));
+  return { ok: true, rows: out, key, extra };
 }
 
 /** 참여율 표시: 3000 → "30", 3050 → "30.5", 3055 → "30.55" */
