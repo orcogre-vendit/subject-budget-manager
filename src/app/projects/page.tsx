@@ -38,7 +38,7 @@ export default async function ProjectsPage() {
       ) : (
         <>
         <div className="mt-6 hidden overflow-x-auto rounded-xl border border-slate-200 bg-white md:block">
-          <table className="min-w-[1060px] w-full table-fixed text-sm">
+          <table className="min-w-[1120px] w-full table-fixed text-sm">
             <colgroup>
               <col className="w-[125px]" />
               <col className="w-[320px]" />
@@ -48,6 +48,7 @@ export default async function ProjectsPage() {
               <col className="w-[55px]" />
               <col className="w-[125px]" />
               <col className="w-[110px]" />
+              <col className="w-[60px]" />
             </colgroup>
             <thead>
               <tr className="border-b border-slate-200 bg-slate-50 text-left text-xs text-slate-500">
@@ -59,6 +60,7 @@ export default async function ProjectsPage() {
                 <th className="px-4 py-3 text-center font-medium">연차</th>
                 <th className="px-4 py-3 text-right font-medium">총 편성예산</th>
                 <th className="px-4 py-3 text-center font-medium">집행</th>
+                <th className="px-2 py-3 text-center font-medium">숨김</th>
               </tr>
             </thead>
             <tbody>
@@ -118,6 +120,9 @@ export default async function ProjectsPage() {
                         <span className="text-xs text-slate-400">연차 없음</span>
                       )}
                     </td>
+                    <td className="px-2 py-3 text-center">
+                      <HideButton id={p.id} />
+                    </td>
                   </tr>
                 );
               })}
@@ -149,13 +154,16 @@ export default async function ProjectsPage() {
                   <div className="col-span-2"><dt className="text-slate-400">연구기간</dt><dd className="mt-0.5 text-slate-700">{p.startDate || p.endDate ? `${ymd(p.startDate)} ~ ${ymd(p.endDate)}` : "-"}</dd></div>
                   <div className="col-span-2"><dt className="text-slate-400">총 편성예산</dt><dd className="mt-0.5 text-base font-bold text-slate-900">{won(total)}</dd></div>
                 </dl>
-                {p.years.length > 0 ? (
-                  <Link href={ledgerHref} className="mt-4 flex w-full items-center justify-center rounded-lg bg-slate-900 px-3 py-2.5 text-sm font-semibold text-white hover:bg-slate-700">
-                    📒 집행 원장 열기
-                  </Link>
-                ) : (
-                  <p className="mt-4 rounded-lg bg-slate-50 py-2.5 text-center text-xs text-slate-400">등록된 연차가 없습니다.</p>
-                )}
+                <div className="mt-4 flex gap-2">
+                  {p.years.length > 0 ? (
+                    <Link href={ledgerHref} className="flex flex-1 items-center justify-center rounded-lg bg-slate-900 px-3 py-2.5 text-sm font-semibold text-white hover:bg-slate-700">
+                      📒 집행 원장 열기
+                    </Link>
+                  ) : (
+                    <p className="flex-1 rounded-lg bg-slate-50 py-2.5 text-center text-xs text-slate-400">등록된 연차가 없습니다.</p>
+                  )}
+                  <HideButton id={p.id} label />
+                </div>
               </article>
             );
           })}
@@ -185,5 +193,23 @@ export default async function ProjectsPage() {
         </details>
       )}
     </div>
+  );
+}
+
+/** 목록에서 바로 숨기기 — 데이터는 그대로, 아래 "숨긴 과제"에서 되돌린다 */
+function HideButton({ id, label }: { id: string; label?: boolean }) {
+  return (
+    <form action={setProjectHidden}>
+      <input type="hidden" name="id" value={id} />
+      <input type="hidden" name="hide" value="1" />
+      <button
+        type="submit"
+        title="안 쓰는 과제 숨기기 — 데이터는 그대로 두고 목록·대시보드·예산표·참여율·RCMS·모바일에서 뺍니다. 아래 '숨긴 과제'에서 되돌릴 수 있습니다"
+        aria-label="과제 숨기기"
+        className={`rounded-lg border border-slate-300 text-slate-600 hover:bg-slate-100 ${label ? "h-full px-3 py-2.5 text-sm" : "px-2 py-1 text-xs"}`}
+      >
+        {label ? "🙈 숨기기" : "🙈"}
+      </button>
+    </form>
   );
 }
