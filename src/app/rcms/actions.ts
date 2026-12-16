@@ -1,5 +1,6 @@
 "use server";
 
+import { advanceStatus } from "@/lib/txStatus";
 import { revalidatePath } from "next/cache";
 import { prisma } from "@/lib/prisma";
 import type { FormState } from "@/app/projects/actions";
@@ -39,9 +40,15 @@ function recordData(row: RcmsRow) {
   };
 }
 
-type Syncable = { supplyAmount: number; vatAmount: number; vendor: string | null; progress: string | null };
+type Syncable = { supplyAmount: number; vatAmount: number; vendor: string | null; progress: string | null; missingSince?: Date | null };
 
 /** RCMS 실집행액을 장부 거래에 반영 — 실행된 집행은 RCMS 가 원본. 품의 금액은 plannedAmount 에 보존 */
+/** RCMS 기록이 가리키는 거래 상태 */
+function rcmsTarget(rec: Syncable): "등록" | "완료" | null {
+  if (rec.missingSince) return "완료";
+  return rec.progress === "임시저장" ? null : "등록";
+}
+
 async function syncTransaction(txId: string, rec: Syncable) {
   const tx = await prisma.transaction.findUnique({
     where: { id: txId },
@@ -55,8 +62,8 @@ async function syncTransaction(txId: string, rec: Syncable) {
       amount: rec.supplyAmount > 0 ? rec.supplyAmount : tx.amount,
       vatAmount: rec.vatAmount,
       vendor: tx.vendor || rec.vendor,
-      // RCMS 임시저장은 아직 등록 전이므로 상태를 올리지 않는다
-      status: tx.status === "취소" ? "취소" : rec.progress === "임시저장" ? tx.status : "완료",
+      // 상태는 앞으로만: RCMS 임시저장 → 그대로, 사용등록 → 등록, 목록에서 사라짐(이체 실행) → 완료
+      status: advanceStatus(tx.status, rcmsTarget(rec)),
     },
   });
 }
@@ -176,6 +183,11 @@ export async function importRcms(_prev: FormState, fd: FormData): Promise<FormSt
       data: { missingSince: now },
     });
     missing += res.count;
+    // 이체 실행된(목록에서 사라진) 건과 이어진 거래 → 완료
+    await prisma.transaction.updateMany({
+      where: { projectYearId, status: { in: ["신청", "등록"] }, rcmsRecord: { missingSince: { not: null } } },
+      data: { status: "완료" },
+    });
   }
 
   const yearIds = [...seen.keys()];
@@ -250,7 +262,7 @@ export async function createTransactionFromRecord(fd: FormData): Promise<void> {
       projectYearId: rec.projectYearId,
       seqNo: await nextSeqNo(rec.projectYearId),
       date: rec.useDate ?? rec.registeredAt ?? new Date(),
-      status: rec.progress === "임시저장" ? "신청" : "완료",
+      status: advanceStatus("신청", rcmsTarget(rec)),
       direction: "OUT",
       amount: rec.supplyAmount,
       vatRate: rec.vatAmount > 0 ? 10 : 0,

@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { statusBadgeClass } from "@/lib/txStatus";
 import { notFound } from "next/navigation";
 import { prisma } from "@/lib/prisma";
 import { idOf } from "@/lib/ids";
@@ -262,13 +263,7 @@ export default async function LedgerPage({
                     </td>
                     <td className="whitespace-nowrap px-3 py-2.5">
                       <span
-                        className={`rounded px-1.5 py-0.5 text-xs ${
-                          t.status === "완료"
-                            ? "bg-green-100 text-green-700"
-                            : t.status === "취소"
-                              ? "bg-slate-200 text-slate-500"
-                              : "bg-amber-100 text-amber-700"
-                        }`}
+                        className={`rounded px-1.5 py-0.5 text-xs ${statusBadgeClass(t.status)}`}
                       >
                         {t.status}
                       </span>
@@ -360,7 +355,7 @@ export default async function LedgerPage({
                   <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between sm:gap-3">
                     <div className="flex min-w-0 items-center gap-2">
                       <span className="font-mono text-xs text-slate-400">No. {seqLabel(t.seqNo)}</span>
-                      <span className={`rounded px-1.5 py-0.5 text-xs ${t.status === "완료" ? "bg-green-100 text-green-700" : t.status === "취소" ? "bg-slate-200 text-slate-500" : "bg-amber-100 text-amber-700"}`}>{t.status}</span>
+                      <span className={`rounded px-1.5 py-0.5 text-xs ${statusBadgeClass(t.status)}`}>{t.status}</span>
                       {t.rcmsRecord && (
                         <span className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${t.rcmsRecord.missingSince ? "bg-green-100 text-green-700" : t.rcmsRecord.progress === "임시저장" ? "bg-amber-100 text-amber-700" : "bg-blue-100 text-blue-700"}`}>
                           RCMS {t.rcmsRecord.missingSince ? "이체완료" : t.rcmsRecord.progress ?? "등록"}

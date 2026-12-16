@@ -1,4 +1,5 @@
 // 모바일 원장 — 거래 카드 목록(최근 순). 필터: 전체 / 증빙 부족·신청 중 / 부가세 입금 필요.
+import { statusBadgeClass } from "@/lib/txStatus";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { prisma } from "@/lib/prisma";
@@ -11,7 +12,7 @@ export const dynamic = "force-dynamic";
 
 const FILTERS = [
   { key: "all", label: "전체" },
-  { key: "pending", label: "신청 중" },
+  { key: "pending", label: "진행 중(신청·등록)" },
   { key: "vat", label: "부가세 입금 필요" },
 ] as const;
 
@@ -48,7 +49,7 @@ export default async function MobileLedger({
   const vatPending = (t: (typeof txs)[number]) =>
     t.direction === "OUT" && !t.budgetAdjust && t.vatAmount > 0 && t.status !== "완료" && t.status !== "취소";
   const list = txs.filter((t) =>
-    f === "pending" ? t.direction === "OUT" && !t.budgetAdjust && t.status === "신청" : f === "vat" ? vatPending(t) : true,
+    f === "pending" ? t.direction === "OUT" && !t.budgetAdjust && (t.status === "신청" || t.status === "등록") : f === "vat" ? vatPending(t) : true,
   );
 
   return (
@@ -113,7 +114,7 @@ export default async function MobileLedger({
                   </p>
                 </div>
                 <div className="mt-2.5 flex flex-wrap items-center gap-1.5 text-[11px]">
-                  <span className={`rounded px-1.5 py-0.5 font-semibold ${t.status === "완료" ? "bg-green-100 text-green-700" : cancelled ? "bg-slate-200 text-slate-500" : "bg-amber-100 text-amber-700"}`}>
+                  <span className={`rounded px-1.5 py-0.5 font-semibold ${statusBadgeClass(t.status)}`}>
                     {t.status}
                   </span>
                   {t.budgetAdjust && <span className="rounded bg-violet-100 px-1.5 py-0.5 font-semibold text-violet-700">편성 조정</span>}
