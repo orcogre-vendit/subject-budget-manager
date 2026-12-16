@@ -1,5 +1,6 @@
 "use server";
 
+import { isTxStatus } from "@/lib/txStatus";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { createElement } from "react";
@@ -45,7 +46,7 @@ function txEditPath(projectId: string, yearId: string, txId: string) {
 function parseTx(fd: FormData): Record<string, string> {
   const get = (k: string) => ((fd.get(k) as string | null) ?? "").trim();
   return {
-    status: get("status") || "신청",
+    status: isTxStatus(get("status")) ? get("status") : "신청",
     date: get("date"),
     direction: get("direction"),
     amount: get("amount").replace(/,/g, ""), // 공급가액, 콤마 제거

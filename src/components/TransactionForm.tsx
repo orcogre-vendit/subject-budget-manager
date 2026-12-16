@@ -1,5 +1,6 @@
 "use client";
 
+import { TX_STATUSES } from "@/lib/txStatus";
 import { useActionState, useRef, useState } from "react";
 import Link from "next/link";
 import type { FormState } from "@/app/projects/actions";
@@ -210,9 +211,7 @@ function EntryFields({
         <div>
           <Label text="상태" />
           <select name="status" defaultValue={v.status ?? "신청"} className={inputCls}>
-            <option value="신청">신청</option>
-            <option value="완료">완료</option>
-            <option value="취소">취소</option>
+            {TX_STATUSES.map((s) => <option key={s} value={s}>{s}</option>)}
           </select>
         </div>
         <div>
