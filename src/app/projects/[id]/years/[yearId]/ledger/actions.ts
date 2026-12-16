@@ -21,6 +21,7 @@ import { nextSeqNo } from "@/lib/seq";
 import { vatOf, lineAmount, normalizeUnitPrice } from "@/lib/money";
 import { resolveSubAndDetail } from "@/lib/categories";
 import { renameAttachmentsFor } from "@/lib/attachmentNames";
+import { EVIDENCE_CODES } from "@/lib/evidence";
 import { buildDocContext, docInclude, loadInspectionPhotos } from "@/lib/documents/context";
 import { renderPurchaseRequest } from "@/lib/templates/purchaseRequest";
 import {
@@ -390,6 +391,28 @@ export async function deleteAttachment(fd: FormData): Promise<void> {
     revalidatePath(txEditPath(projectId, projectYearId, transactionId));
     revalidatePath(ledgerPath(projectId, projectYearId));
   }
+}
+
+/** 올린 증빙의 종류 변경 — 종류가 파일명("연번-증빙종류-…")에 들어가므로 그 거래의 첨부 이름을 규칙대로 다시 붙인다 */
+export async function setAttachmentEvidence(fd: FormData): Promise<{ error?: string }> {
+  const id = idOf(fd.get("id"));
+  const code = String(fd.get("evidenceCode") ?? "").trim();
+  if (!id) return { error: "첨부를 찾지 못했습니다." };
+  if (code && !EVIDENCE_CODES[code]) return { error: "알 수 없는 증빙 종류입니다." };
+  const att = await prisma.attachment.findUnique({
+    where: { id },
+    select: { transactionId: true, transaction: { select: { projectYearId: true, projectYear: { select: { projectId: true } } } } },
+  });
+  if (!att) return { error: "첨부를 찾지 못했습니다." };
+  await prisma.attachment.update({ where: { id }, data: { evidenceCode: code || null } });
+  await renameAttachmentsFor(prisma, att.transactionId);
+  const { projectYearId } = att.transaction;
+  const projectId = att.transaction.projectYear.projectId;
+  revalidatePath(txEditPath(projectId, projectYearId, att.transactionId));
+  revalidatePath(ledgerPath(projectId, projectYearId));
+  revalidatePath(`/m/tx/${att.transactionId}`);
+  revalidatePath(`/m/years/${projectYearId}`);
+  return {};
 }
 
 // ---------- 서류 생성 ----------

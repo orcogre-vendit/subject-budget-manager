@@ -3,7 +3,8 @@ import type { Prisma } from "@/generated/prisma/client";
 import { prisma } from "@/lib/prisma";
 import { ymd, won } from "@/lib/format";
 import { humanSize } from "@/lib/uploads";
-import { DOC_TEMPLATE_EVIDENCE, evaluateEvidence, evidenceLabel } from "@/lib/evidence";
+import AttachmentKindSelect from "@/components/AttachmentKindSelect";
+import { DOC_TEMPLATE_EVIDENCE, evaluateEvidence } from "@/lib/evidence";
 import { DEFAULT_INSTALL_LOCATION } from "@/lib/documents/context";
 import { documentFileName, DOC_FILE_LABELS } from "@/lib/evidenceName";
 import { downloadHref } from "@/lib/download";
@@ -15,6 +16,7 @@ import {
   updateTransaction,
   uploadAttachments,
   deleteAttachment,
+  setAttachmentEvidence,
   generateDocument,
   deleteDocument,
 } from "@/app/projects/[id]/years/[yearId]/ledger/actions";
@@ -227,9 +229,13 @@ export default function TransactionDetail({
                       {a.fileName}
                     </a>
                     <p className="text-xs text-slate-400">
-                      <span className="mr-1.5 rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-600">
-                        {evidenceLabel(a.evidenceCode)}
-                      </span>
+                      <AttachmentKindSelect
+                        key={`${a.id}:${a.evidenceCode ?? ""}`}
+                        id={a.id}
+                        code={a.evidenceCode}
+                        suggestedCodes={reqs.map((r) => r.code)}
+                        action={setAttachmentEvidence}
+                      />
                       {humanSize(a.size)} · {ymd(a.uploadedAt)}
                       {a.originalName && a.originalName !== a.fileName && (
                         <span className="ml-1.5 text-slate-300">원본 {a.originalName}</span>
